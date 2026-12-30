@@ -2316,7 +2316,7 @@ input.bc-num { font-size: .9rem !important; padding: 0 .35rem !important; }
                         </svg>
                     </button>
 
-        <button id="stationRadarBtn" onclick="toggleStationRadar()" title="Single-station radar (US)" aria-label="Single-station radar (US)" class="layer-btn bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center justify-center">
+        <button id="stationRadarBtn" onclick="toggleStationRadar()" title="Single-station radar (US and Europe)" aria-label="Single-station radar (US and Europe)" class="layer-btn bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center justify-center">
             <span class="font-black tracking-tighter leading-none" style="font-size:0.6rem">NEX<br>RAD</span>
         </button>
 
@@ -2578,7 +2578,7 @@ input.bc-num { font-size: .9rem !important; padding: 0 .35rem !important; }
 
         <script>
             // --- APP CONFIG ---
-            const CURRENT_VERSION = 'v2.9.39'; // Incremented Version
+            const CURRENT_VERSION = 'v2.9.40'; // Incremented Version
             const GITHUB_REPO = 'Unpiloted0852/AvWx';
 
             // Global Data Storage for Modal Access
@@ -7214,14 +7214,23 @@ input.bc-num { font-size: .9rem !important; padding: 0 .35rem !important; }
                 updateLayerActiveState();
             }
 
-    // ── Single-station radar (US) ──────────────────────────────────────────────
+    // ── Single-station radar (US and Europe) ───────────────────────────────────
     // The lowest tilt of one NEXRAD weather radar at its full 250 m detail, straight from NOAA's
     // public files: each finished scan (Level 3), or with "Live" the sweep itself as it is made
-    // (Level 2). lib/nexrad-reader.js holds the station list and reads both kinds of file.
+    // (Level 2). The European radars come from EUMETNET's open 24-hour store of the national
+    // weather services' scans, a few minutes behind and without a live sweep.
+    // lib/nexrad-reader.js holds the station list and reads all these files.
     const NEXRAD_READER = 'lib/nexrad-reader.js';
     const NEXRAD_SCANS = 'https://unidata-nexrad-level3.s3.amazonaws.com/';
     const NEXRAD_LIVE = 'https://unidata-nexrad-level2-chunks.s3.amazonaws.com/';
-    const NEXRAD_RANGE_KM = 460;
+    const ODIM_SCANS = 'https://s3.r1.cloud.eumetsat.int/openradar-24h/';
+    // Whose radars they are, for the credit each licence asks for
+    const ODIM_OWNERS = {
+        be: 'RMI', ch: 'MeteoSwiss', cz: 'CHMI', de: 'DWD', dk: 'DMI', ee: 'Estonian Environment Agency', es: 'AEMET',
+        fi: 'FMI', fr: 'Météo-France', hr: 'DHMZ', hu: 'HungaroMet', ie: 'Met Éireann', is: 'Icelandic Met Office',
+        lt: 'LHMT', mt: 'Malta International Airport', nl: 'KNMI', no: 'MET Norway', pl: 'IMGW-PIB',
+        ro: 'Meteo Romania', se: 'SMHI', sk: 'SHMÚ'
+    };
     const NEXRAD_MAX_AGE_MIN = 30; // an older picture is taken off the map: it would mislead
     // dBZ, then red, green, blue, opacity. Colours blend from one step to the next.
     const NEXRAD_COLOURS = [
@@ -7334,6 +7343,34 @@ input.bc-num { font-size: .9rem !important; padding: 0 .35rem !important; }
         return [...text.matchAll(/<Key>([^<]+)<\/Key>/g)].map(m => m[1]);
     }
 
+    // The newest file of a European station that has the wanted tilt in it.
+    // Names: 2026/12/30/DE/deess/SCAN/deess@20261230T1215@0.5@DBZH.h5
+    async function newestOdim(station) {
+        const now = _nowAccurate(), since = new Date(now - NEXRAD_MAX_AGE_MIN * 60000).toISOString();
+        const days = [...new Set([since.slice(0, 10), new Date(now).toISOString().slice(0, 10)])]; // two around midnight
+        const from = since.slice(0, 16).replace(/[-:]/g, '');
+        const lists = await Promise.all(days.map(day => {
+            const folder = `${day.replace(/-/g, '/')}/${station.country.toUpperCase()}/${station.id}/${station.kind}/${station.id}@`;
+            return nexradList(ODIM_SCANS, folder, folder + from);
+        }));
+        const files = lists.flat().map(key => {
+            const [, time, tilts, contents] = key.slice(0, -3).split('@');
+            const off = Math.min(...(tilts || '').split('_').map(t => Math.abs(t - nexrad.odimTilt(station.id))));
+            return { key, time, off, contents: (contents || '').split('_') };
+        }).filter(f => f.contents.includes('DBZH') && isFinite(f.off) &&
+            // Spain and Hungary make a short-range wind scan in between
+            (!/^(es|hu)$/.test(station.country) || f.contents.includes('TH')));
+        const best = Math.min(...files.map(f => f.off));
+        const good = files.filter(f => f.off <= best + 0.06).sort((a, b) => a.time < b.time ? -1 : a.time > b.time ? 1 : b.off - a.off);
+        return good.length ? good[good.length - 1].key : null;
+    }
+
+    function radarCredit(station) {
+        if (!station.country) return 'Radar: NOAA NEXRAD';
+        const licence = station.country === 'fr' ? ['https://www.etalab.gouv.fr/licence-ouverte-open-licence/', 'Licence Ouverte 2.0'] : ['https://creativecommons.org/licenses/by/4.0/', 'CC BY 4.0'];
+        return `Radar: ${ODIM_OWNERS[station.country]} via EUMETNET OPERA, <a href="${licence[0]}" target="_blank" rel="noopener">${licence[1]}</a>, recoloured`;
+    }
+
     function nexradDistance(a, lat, lng) { return mapInstance.distance([a.lat, a.lon], [lat, lng]) / 1000; }
 
     // The station to show: the one tapped, else the nearest to the middle of the map that is working
@@ -7341,7 +7378,7 @@ input.bc-num { font-size: .9rem !important; padding: 0 .35rem !important; }
         if (state.locked) return nexrad.STATIONS.find(s => s.id === state.locked) || null;
         const centre = mapInstance.getCenter().wrap(), now = Date.now();
         const near = nexrad.STATIONS.map(s => ({ s, km: nexradDistance(s, centre.lat, centre.lng) }))
-            .filter(x => x.km <= NEXRAD_RANGE_KM).sort((a, b) => a.km - b.km);
+            .filter(x => x.km <= x.s.rangeKm).sort((a, b) => a.km - b.km);
         state.nearest = near.length ? near[0].s : null;
         const working = near.filter(x => !(state.silent.get(x.s.id) > now));
         if (!working.length) return near.length ? near[0].s : null;
@@ -7361,9 +7398,9 @@ input.bc-num { font-size: .9rem !important; padding: 0 .35rem !important; }
             if (state.layer) { mapInstance.removeLayer(state.layer); state.layer = null; }
             if (state.ring) { mapInstance.removeLayer(state.ring); state.ring = null; }
             if (station) {
-                state.layer = new L.StationRadarLayer({ pane: 'radarPane', station, opacity: 0.85, maxNativeZoom: 12, maxZoom: 20, keepBuffer: 1, updateWhenZooming: false, attribution: 'Radar: NOAA NEXRAD' }).addTo(mapInstance);
+                state.layer = new L.StationRadarLayer({ pane: 'radarPane', station, opacity: 0.85, maxNativeZoom: 12, maxZoom: 20, keepBuffer: 1, updateWhenZooming: false, attribution: radarCredit(station) }).addTo(mapInstance);
                 // How far this radar reaches: outside it, an empty map says nothing about the weather
-                state.ring = L.circle([station.lat, station.lon], { pane: 'radarPane', radius: NEXRAD_RANGE_KM * 1000, fill: false, color: '#5eead4', weight: 1, opacity: 0.7, dashArray: '4 6', interactive: false }).addTo(mapInstance);
+                state.ring = L.circle([station.lat, station.lon], { pane: 'radarPane', radius: station.rangeKm * 1000, fill: false, color: '#5eead4', weight: 1, opacity: 0.7, dashArray: '4 6', interactive: false }).addTo(mapInstance);
                 refreshStationRadar();
             }
             startLiveSweep();
@@ -7384,16 +7421,21 @@ input.bc-num { font-size: .9rem !important; padding: 0 .35rem !important; }
         state.fetching = station;
         const current = () => stationRadar === state && state.station === station;
         try {
-            const name = station.id.slice(1) + '_N0B_';
-            const since = new Date(_nowAccurate() - NEXRAD_MAX_AGE_MIN * 60000).toISOString().slice(0, 19).replace(/[-T:]/g, '_');
-            const keys = await nexradList(NEXRAD_SCANS, name, name + since);
+            let key;
+            if (station.country) {
+                key = await newestOdim(station);
+            } else {
+                const name = station.id.slice(1) + '_N0B_';
+                const since = new Date(_nowAccurate() - NEXRAD_MAX_AGE_MIN * 60000).toISOString().slice(0, 19).replace(/[-T:]/g, '_');
+                const keys = await nexradList(NEXRAD_SCANS, name, name + since);
+                key = keys[keys.length - 1];
+            }
             if (!current()) return;
-            const key = keys[keys.length - 1];
             if (!key) {
                 state.problem = 'silent';
                 state.silent.set(station.id, Date.now() + 10 * 60000);
             } else if (key !== state.key) {
-                const scan = await nexradRead('level3', await nexradFetch(NEXRAD_SCANS + key));
+                const scan = station.country ? await nexradRead('odim', await nexradFetch(ODIM_SCANS + key)) : await nexradRead('level3', await nexradFetch(NEXRAD_SCANS + key));
                 if (!current()) return;
                 state.key = key;
                 state.problem = null;
@@ -7452,7 +7494,7 @@ input.bc-num { font-size: .9rem !important; padding: 0 .35rem !important; }
         const state = stationRadar;
         if (!state) return;
         state.liveRun = null; // ends the one before
-        if (!state.live || !state.station) return;
+        if (!state.live || !state.station || state.station.country) return;
         const run = state.liveRun = {};
         followLiveSweep(state, state.station, run);
     }
@@ -7555,23 +7597,24 @@ input.bc-num { font-size: .9rem !important; padding: 0 .35rem !important; }
         let text, problem = false;
         if (state.failed) { text = 'Radar could not be loaded'; problem = true; }
         else if (!state.ready) text = 'Radar: loading…';
-        else if (!station) { text = 'No US radar covers the middle of the map'; problem = true; }
+        else if (!station) { text = 'No station radar covers the middle of the map'; problem = true; }
         else {
-            text = `${station.id} ${station.name} · `;
+            text = `${station.id.toUpperCase()} ${station.name} · `;
             if (!time) {
                 problem = !!state.problem;
                 text += state.problem === 'silent' ? `NO DATA in the last ${NEXRAD_MAX_AGE_MIN} min` : state.problem ? 'NO DATA: connection problem' : 'loading…';
             } else {
                 const seconds = Math.max(0, Math.round((_nowAccurate() - time) / 1000));
                 const age = seconds < 90 ? `${seconds} s ago` : `${Math.round(seconds / 60)} min ago`;
-                if (state.live && state.liveTime >= state.time && seconds < 600) text += seconds < 20 ? 'live · sweeping now' : `live · last sweep ${age}`;
+                const live = state.live && !station.country;
+                if (live && state.liveTime >= state.time && seconds < 600) text += seconds < 20 ? 'live · sweeping now' : `live · last sweep ${age}`;
                 else text += `${clock(time)} · ${age}`;
-                if (state.live && state.liveProblem) text += ' · live feed not available';
-                else if (state.live && !state.liveTime) text += ' · joining live…';
+                if (live && state.liveProblem) text += ' · live feed not available';
+                else if (live && !state.liveTime) text += ' · joining live…';
                 if (state.problem === 'offline') text += ' · connection problem';
                 problem = seconds > 900;
             }
-            if (!state.locked && state.nearest && state.nearest !== station && state.silent.has(state.nearest.id)) text += ` (${state.nearest.id} is not reporting)`;
+            if (!state.locked && state.nearest && state.nearest !== station && state.silent.has(state.nearest.id)) text += ` (${state.nearest.id.toUpperCase()} is not reporting)`;
         }
         const line = info.querySelector('.srad-text');
         if (line.textContent !== text) line.textContent = text;
@@ -7580,6 +7623,7 @@ input.bc-num { font-size: .9rem !important; padding: 0 .35rem !important; }
         const lock = info.querySelector('.srad-lock'), label = state.locked ? 'Station fixed' : 'Nearest station';
         if (lock.textContent !== label) lock.textContent = label;
         lock.setAttribute('aria-pressed', String(!!state.locked));
+        info.querySelector('.srad-live').style.display = station && station.country ? 'none' : ''; // no live sweep in Europe
         info.querySelector('.srad-buttons').style.display = station ? '' : 'none';
         info.style.display = 'block';
         positionMapBadges();
@@ -7620,10 +7664,10 @@ input.bc-num { font-size: .9rem !important; padding: 0 .35rem !important; }
         state.ready = true;
         const pane = mapInstance.getPane('stationRadarPane') || mapInstance.createPane('stationRadarPane');
         pane.style.zIndex = 610;
-        state.sites = L.layerGroup(nexrad.STATIONS.map(s => {
+        const markers = nexrad.STATIONS.map(s => {
             const marker = L.marker([s.lat, s.lon], {
-                pane: 'stationRadarPane', title: `${s.id} ${s.name} radar`, alt: `${s.id} ${s.name} radar`,
-                icon: L.divIcon({ className: 'srad-site', html: `<span>${s.id}</span>`, iconSize: [40, 28] })
+                pane: 'stationRadarPane', title: `${s.id.toUpperCase()} ${s.name} radar`, alt: `${s.id.toUpperCase()} ${s.name} radar`,
+                icon: L.divIcon({ className: 'srad-site', html: `<span>${s.id.toUpperCase()}</span>`, iconSize: [s.country ? 44 : 40, 28] })
             });
             marker.on('click', () => {
                 if (stationRadar !== state) return;
@@ -7633,10 +7677,17 @@ input.bc-num { font-size: .9rem !important; padding: 0 .35rem !important; }
             });
             state.markers.set(s.id, marker);
             return marker;
-        }));
-        const showSites = () => { // names would cover each other further out
-            const show = mapInstance.getZoom() >= 5;
-            if (show !== mapInstance.hasLayer(state.sites)) show ? state.sites.addTo(mapInstance) : mapInstance.removeLayer(state.sites);
+        });
+        // Further out the names would cover each other. The European radars stand closer together.
+        state.sites = L.layerGroup();
+        const american = markers.filter((m, i) => !nexrad.STATIONS[i].country), european = markers.filter((m, i) => nexrad.STATIONS[i].country);
+        state.sites.addTo(mapInstance);
+        const showSites = () => {
+            const zoom = mapInstance.getZoom();
+            [[american, 5], [european, 6]].forEach(([group, from]) => {
+                if ((zoom >= from) === state.sites.hasLayer(group[0])) return;
+                group.forEach(marker => zoom >= from ? state.sites.addLayer(marker) : state.sites.removeLayer(marker));
+            });
         };
         state.sitesShown = showSites;
         showSites();
